@@ -4,6 +4,9 @@ __pycache__/
 
 # Pessoal / com direitos autorais
 config.json
+config.json.corrompido
+instancia.lock
+mostrar.sinal
 sons/*
 !sons/.gitkeep
 

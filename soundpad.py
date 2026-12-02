@@ -8,7 +8,6 @@ funciona mesmo com o jogo ou o Discord em foco.
 Como usar: veja o arquivo README.md.
 """
 
-import json
 import logging
 import os
 import queue
@@ -27,7 +26,11 @@ import sounddevice as sd
 import soundfile as sf
 import customtkinter as ctk
 
-from audio import carregar_audio, cortar, limitar
+import arquivos
+import atalhos
+from arquivos import ALTERNAR, REINICIAR
+from audio import (bytes_decodificados, carregar_audio, cortar, limitar, preencher_loop,
+                   validar_corte)
 from tutorial import Tutorial
 from tutorial_passos import cabo_instalado, copiar_exemplo
 from tema import (ACENTO, ACENTO_ESCURO, BORDA, BORDA_CLARA, FAMILIA, FUNDO, PAINEL,
@@ -58,14 +61,18 @@ if getattr(sys, "frozen", False):  # rodando como .exe do PyInstaller
     PASTA = Path(sys.executable).resolve().parent
 else:
     PASTA = Path(__file__).resolve().parent
-PASTA_SONS = PASTA / "sons"
-ARQ_CONFIG = PASTA / "config.json"
-ARQ_LOG = PASTA / "soundpad.log"
+# Ao lado do programa (modo portátil) ou, se lá não der para gravar (ex.: dentro de
+# C:\Program Files), em %LOCALAPPDATA%\MeuSoundpad.
+PASTA_DADOS = arquivos.escolher_pasta_dados(PASTA, arquivos.pasta_alternativa())
+PASTA_SONS = PASTA_DADOS / "sons"
+ARQ_CONFIG = PASTA_DADOS / "config.json"
+ARQ_LOG = PASTA_DADOS / "soundpad.log"
+ARQ_TRAVA = PASTA_DADOS / "instancia.lock"
+ARQ_SINAL = PASTA_DADOS / "mostrar.sinal"
 EXTENSOES = {".wav", ".mp3", ".ogg", ".flac"}
 LIMITE_CACHE = 200 * 1024 * 1024   # bytes de áudio decodificado mantidos na memória
+LIMITE_SOM = LIMITE_CACHE          # um som maior que isso não é carregado (~8 min estéreo)
 TEMPO_CAPTURA = 15000              # ms até desistir de capturar um atalho
-REINICIAR = "Reiniciar o som"
-ALTERNAR = "Alternar tocar/parar"
 CHAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NOME_RUN = "MeuSoundpad"
 
@@ -130,6 +137,10 @@ def _imagem_icone():
 # Áudio
 # ---------------------------------------------------------------------------
 
+class SomLongo(ValueError):
+    """Som grande demais para decodificar inteiro na memória."""
+
+
 class Tocador:
     """Toca um áudio em um dispositivo de saída específico."""
 
@@ -149,14 +160,8 @@ class Tocador:
         self.stream.start()
 
     def _callback(self, saida, frames, tempo, status):
-        total = len(self.dados)
         if self.loop:
-            escrito = 0
-            while escrito < frames:
-                n = min(frames - escrito, total - self.pos)
-                saida[escrito:escrito + n] = self.dados[self.pos:self.pos + n]
-                escrito += n
-                self.pos = (self.pos + n) % total
+            self.pos = preencher_loop(saida, self.dados, self.pos)
             return
         pedaco = self.dados[self.pos:self.pos + frames]
         n = len(pedaco)
@@ -207,6 +212,8 @@ class App:
         self._combos = []              # atalhos ativos: (teclas, ação)
         self._pressionadas = set()     # teclas apertadas neste momento
         self._gancho = None
+        self._apertada = atalhos.verificador_do_sistema()   # detecta Ctrl/Alt "presos"
+        self._avisou_salvar = False
         self.tutorial = None
         self.alvos_tutorial = {}       # partes da janela que o tour pode destacar
 
@@ -231,6 +238,7 @@ class App:
 
         root.protocol("WM_DELETE_WINDOW", self.fechar)
         self._processar_fila()
+        self._vigiar_sinal()
 
     # ----- interface ------------------------------------------------------
 
@@ -720,6 +728,9 @@ class App:
                         return
                     try:
                         self._audio(caminho, taxa, canais)
+                    except SomLongo as erro:
+                        log.warning("Não pré-carregado %s: %s", caminho.name, erro)
+                        break
                     except Exception:
                         log.exception("Falha ao pré-carregar %s", caminho.name)
 
@@ -782,21 +793,30 @@ class App:
     def _ao_soltar(self, evento):
         self._copiar_sons(self.root.tk.splitlist(evento.data))
 
-    def _copiar_sons(self, arquivos):
-        copiados = 0
-        for arquivo in arquivos:
+    def _copiar_sons(self, lista):
+        copiados, renomeados = 0, []
+        for arquivo in lista:
             origem = Path(arquivo)
-            destino = PASTA_SONS / origem.name
-            if (origem.is_file() and origem.suffix.lower() in EXTENSOES
-                    and origem.resolve() != destino.resolve()):
-                try:
-                    shutil.copy2(origem, destino)
-                    copiados += 1
-                except OSError:
-                    log.exception("Falha ao copiar %s", origem)
+            if not (origem.is_file() and origem.suffix.lower() in EXTENSOES):
+                continue
+            try:
+                # Nunca sobrescreve: mesmo nome com outro conteúdo vira "nome (2).mp3"
+                destino = arquivos.destino_da_copia(origem, PASTA_SONS)
+                if destino is None:
+                    continue                    # já está na pasta, igualzinho
+                shutil.copy2(origem, destino)
+                copiados += 1
+                if destino.name != origem.name:
+                    renomeados.append(destino.name)
+            except OSError:
+                log.exception("Falha ao copiar %s", origem)
         self._carregar_lista()
         if copiados:
-            self.status(f"{copiados} som(ns) adicionado(s).")
+            extra = (f" Já existia um som com esse nome, então salvei como {renomeados[0]}."
+                     if len(renomeados) == 1 else
+                     f" {len(renomeados)} foram renomeados para não sobrescrever."
+                     if renomeados else "")
+            self.status(f"{copiados} som(ns) adicionado(s).{extra}")
             self._notificar_tutorial("som_adicionado")
 
     def abrir_pasta(self):
@@ -852,9 +872,9 @@ class App:
             except ValueError:
                 messagebox.showwarning("Editar som", "Digite números válidos.", parent=janela)
                 return
-            if inicio < 0 or fim < 0 or (fim and fim <= inicio):
-                messagebox.showwarning(
-                    "Editar som", "O fim precisa ser maior que o início.", parent=janela)
+            erro = validar_corte(inicio, fim, duracao)
+            if erro:
+                messagebox.showwarning("Editar som", erro, parent=janela)
                 return
             if inicio == 0 and fim == 0 and not var_loop.get():
                 self.config["cortes"].pop(nome, None)
@@ -985,6 +1005,11 @@ class App:
             dados = self.cache.get(chave)
         if dados is not None:
             return dados
+        tamanho = bytes_decodificados(sf.info(str(caminho)).duration, taxa, canais)
+        if tamanho > LIMITE_SOM:
+            minutos = LIMITE_SOM / bytes_decodificados(60, taxa, canais)
+            raise SomLongo(f"som longo demais (o limite é cerca de {minutos:.0f} min). "
+                           "Corte o arquivo num editor de áudio.")
         dados = carregar_audio(caminho, taxa, canais)  # lento: fora da trava
         with self._trava_cache:
             if chave not in self.cache:
@@ -1035,10 +1060,8 @@ class App:
 
     # ----- atalhos globais ------------------------------------------------
 
-    # Os atalhos são verificados "na mão" em vez de usar keyboard.add_hotkey,
-    # porque o add_hotkey só dispara quando APENAS as teclas do atalho estão
-    # apertadas. Assim o atalho funciona mesmo segurando outra tecla, como
-    # a do "aperte para falar".
+    # Os atalhos são verificados "na mão" (veja atalhos.py): funcionam mesmo
+    # segurando outra tecla, como a do "aperte para falar".
 
     @staticmethod
     def _interpretar(combo):
@@ -1070,6 +1093,8 @@ class App:
     def _ao_tecla(self, evento):
         # Chamado pela thread do teclado a cada tecla apertada ou solta.
         codigo = evento.scan_code
+        # Ctrl/Alt cujo "soltar" o Windows engoliu (Win+L, Alt+Tab, UAC) saem daqui.
+        atalhos.podar_presas(self._pressionadas, codigo, self._apertada)
         if evento.event_type == keyboard.KEY_UP:
             self._pressionadas.discard(codigo)
             if self.capturando and self._captura_teclas and not self._pressionadas:
@@ -1086,11 +1111,9 @@ class App:
             if evento.name and evento.name not in self._captura_teclas:
                 self._captura_teclas.append(evento.name)
             return
-        for teclas, acao in self._combos:
-            # Dispara quando esta tecla completa o atalho, mesmo com outras
-            # teclas extras apertadas junto.
-            if any(codigo in t for t in teclas) and all(t & self._pressionadas for t in teclas):
-                acao()
+        # Dispara o atalho que esta tecla completa (o mais específico, se houver vários).
+        for acao in atalhos.disparar(self._combos, codigo, self._pressionadas):
+            acao()
 
     def _capturar_atalho(self, ao_capturar):
         if self.capturando:
@@ -1162,6 +1185,13 @@ class App:
     def na_interface(self, funcao, *args):
         """Agenda uma função para rodar na thread da interface (tkinter)."""
         self.fila.put((funcao, args))
+
+    def _vigiar_sinal(self):
+        """Outra cópia do app foi aberta: em vez de rodar em dobro, ela pede para esta
+        janela aparecer (útil quando o app está escondido na bandeja)."""
+        if arquivos.receber_sinal(ARQ_SINAL):
+            self.mostrar()
+        self.root.after(700, self._vigiar_sinal)
 
     def _processar_fila(self):
         try:
@@ -1270,18 +1300,8 @@ class App:
     # ----- configuração ---------------------------------------------------
 
     def _ler_config(self):
-        config = {}
-        if ARQ_CONFIG.exists():
-            try:
-                config = json.loads(ARQ_CONFIG.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                config = {}
-        config.setdefault("atalhos", {})
-        config.setdefault("atalho_parar", "")
-        config.setdefault("volumes", {})
-        config.setdefault("cortes", {})
-        config.setdefault("desativados", [])
-        return config
+        # Valida cada valor; um config.json quebrado é guardado como .corrompido.
+        return arquivos.ler_config(ARQ_CONFIG)
 
     def _agendar_salvar(self):
         if self._salvar_agendado:
@@ -1301,11 +1321,13 @@ class App:
             "bandeja": self.var_bandeja.get(),
         })
         try:
-            ARQ_CONFIG.write_text(json.dumps(self.config, indent=2, ensure_ascii=False),
-                                  encoding="utf-8")
+            arquivos.salvar_config(ARQ_CONFIG, self.config)
         except OSError as erro:
             log.exception("Falha ao salvar a configuração")
-            messagebox.showwarning("Meu Soundpad", f"Não consegui salvar a configuração:\n{erro}")
+            if not self._avisou_salvar:          # avisa uma vez, não a cada clique
+                self._avisou_salvar = True
+                messagebox.showwarning("Meu Soundpad",
+                                       f"Não consegui salvar a configuração:\n{erro}")
 
     def fechar(self):
         """Botão X da janela: vai para a bandeja ou encerra."""
@@ -1343,6 +1365,10 @@ else:
 
 def main():
     configurar_log()
+    trava = arquivos.TravaInstancia(ARQ_TRAVA)
+    if not trava.adquirir():
+        arquivos.enviar_sinal(ARQ_SINAL)    # a cópia aberta aparece; esta fecha
+        return
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("blue")
     tema = ctk.ThemeManager.theme
@@ -1358,7 +1384,10 @@ def main():
     app = App(root)
     if "--minimizado" in sys.argv:
         root.after(100, app.esconder)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        trava.liberar()
 
 
 if __name__ == "__main__":

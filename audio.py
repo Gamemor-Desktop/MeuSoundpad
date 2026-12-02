@@ -47,3 +47,33 @@ def cortar(dados, taxa, inicio=0.0, fim=0.0):
     a = max(0, int(round(inicio * taxa)))
     b = int(round(fim * taxa)) if fim and fim > 0 else len(dados)
     return dados[a:b]
+
+
+def bytes_decodificados(duracao, taxa, canais):
+    """Memória (bytes) que um som ocupa depois de decodificado em float32."""
+    return int(round(duracao * taxa)) * canais * 4
+
+
+def validar_corte(inicio, fim, duracao):
+    """Mensagem de erro do corte, ou None se estiver certo. duracao <= 0 = desconhecida."""
+    if inicio < 0 or fim < 0:
+        return "Os tempos não podem ser negativos."
+    if fim and fim <= inicio:
+        return "O fim precisa ser maior que o início."
+    if duracao > 0 and inicio >= duracao:
+        return f"O início passa do fim do som ({duracao:.2f} s)."
+    return None
+
+
+def preencher_loop(saida, dados, pos):
+    """Enche `saida` repetindo `dados` a partir de `pos`. Devolve a nova posição."""
+    total = len(dados)
+    if total == 0:
+        raise ValueError("som vazio")      # sem isso o laço abaixo nunca terminaria
+    escrito, frames = 0, len(saida)
+    while escrito < frames:
+        n = min(frames - escrito, total - pos)
+        saida[escrito:escrito + n] = dados[pos:pos + n]
+        escrito += n
+        pos = (pos + n) % total
+    return pos
