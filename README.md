@@ -33,9 +33,9 @@ Na primeira vez que você abre o app, um tour guiado de 6 passos mostra como ins
 
 ## Uso
 
-- **Adicionar sons:** use o botão **+ Adicionar sons**, arraste arquivos para a lista, ou jogue `.mp3`, `.wav`, `.ogg` ou `.flac` na pasta `sons` e clique em **Atualizar lista** (em **Configurações**).
+- **Adicionar sons:** use o botão **+ Adicionar sons**, arraste arquivos para a lista, ou jogue `.mp3`, `.wav`, `.ogg` ou `.flac` na pasta `sons` e clique em **Atualizar lista** (em **Configurações**). Se já existir um som com o mesmo nome e outro conteúdo, o novo é salvo como `nome (2).mp3`; nada é sobrescrito.
 - **Tocar:** dê dois cliques no som ou selecione e aperte Enter.
-- **Atalho:** selecione um som, clique em **Definir** (no painel à direita) e aperte a combinação (ex.: `ctrl+1`). Use Esc para cancelar.
+- **Atalho:** selecione um som, clique em **Definir** (no painel à direita) e aperte a combinação (ex.: `ctrl+1`). Use Esc para cancelar. Se um atalho estiver contido em outro (`ctrl+1` e `ctrl+shift+1`), só o mais completo dispara.
 - **Parar tudo:** botão vermelho na barra de baixo, onde também fica o atalho para parar.
 - **Configurações:** o botão no topo abre a janela com as saídas de áudio (microfone virtual e fones, cada um com volume), sons sobrepostos, comportamento ao repetir o atalho, bandeja e iniciar com o Windows.
 - **Sons sobrepostos:** por padrão só um som toca por vez. Marque **Permitir sons sobrepostos** para tocar vários ao mesmo tempo.
@@ -48,7 +48,10 @@ Na primeira vez que você abre o app, um tour guiado de 6 passos mostra como ins
 - **Bandeja:** com **Ao fechar, ir para a bandeja** ligado, o X da janela só esconde o app. Os atalhos continuam valendo. Use o ícone perto do relógio para abrir ou sair.
 - **Iniciar com o Windows:** o app abre escondido na bandeja quando você liga o PC.
 - **Microfone virtual** deve estar em **CABLE Input**. **Ouvir nos fones** toca o som também para você.
-- As configurações ficam salvas em `config.json`.
+- As configurações ficam salvas em `config.json`. Se ele se corromper, o app guarda uma cópia em `config.json.corrompido` e começa do zero, sem perder o arquivo antigo.
+- **Onde ficam os arquivos:** ao lado do programa (modo portátil). Se a pasta do programa não aceitar gravação, como `C:\Program Files`, `sons`, `config.json` e o log vão para `%LOCALAPPDATA%\MeuSoundpad`.
+- **Uma janela por vez:** abrir o app de novo só traz a janela que já está aberta (inclusive da bandeja).
+- **Sons longos:** o app carrega o som inteiro na memória, então sons com mais de uns 8 minutos são recusados. Corte o arquivo num editor de áudio.
 
 ## Versão em .exe (sem instalar Python)
 
@@ -59,6 +62,7 @@ Na primeira vez que você abre o app, um tour guiado de 6 passos mostra como ins
 ## Para quem quer mexer no código
 
 - `soundpad.py` é a interface e `audio.py` tem as funções de áudio.
+- `arquivos.py` cuida de pastas, do `config.json`, da cópia de sons e da instância única. `atalhos.py` tem a lógica dos atalhos globais (qual dispara, teclas presas).
 - `tutorial.py` é o cartão do tour e `tutorial_passos.py` tem os passos e a lógica (testável). `tema.py` guarda cores e fontes.
 - O som de exemplo (`exemplos/exemplo-ding.wav`) é sintetizado por `tools/gerar_som_exemplo.py`.
 - Testes: `pip install -r requirements-dev.txt` e depois `python -m pytest`.
@@ -66,6 +70,7 @@ Na primeira vez que você abre o app, um tour guiado de 6 passos mostra como ins
 
 ## Problemas comuns
 
+- **Um atalho disparou sem você apertar Ctrl/Alt (ou a gravação de atalho não termina):** o Windows às vezes "engole" o soltar de uma tecla (Win+L, Alt+Tab). O app agora confere o estado real do Ctrl, Shift, Alt e Win e se corrige sozinho; se acontecer, aperte e solte a tecla uma vez.
 - **Os atalhos não funcionam dentro do jogo:** se o jogo roda como administrador, o app também precisa rodar. Clique com o botão direito em `abrir.bat` e escolha **Executar como administrador**.
 - **Ninguém ouve os sons:** confira se o app está tocando em **CABLE Input** e se o Discord ou o jogo está usando **CABLE Output** como microfone.
 - **"VB-Cable não encontrado":** instale o VB-Cable e reinicie o PC.

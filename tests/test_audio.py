@@ -66,7 +66,10 @@ def test_cortar_alem_do_fim_devolve_vazio():
 
 
 def test_interpretar_atalhos():
-    soundpad = pytest.importorskip("soundpad")
+    try:
+        import soundpad
+    except (ImportError, OSError) as erro:   # OSError: máquina sem PortAudio (CI Linux)
+        pytest.skip(f"soundpad não importa aqui: {erro}")
     interpretar = soundpad.App._interpretar
     assert len(interpretar("ctrl+1")) == 2
     assert len(interpretar("f5")) == 1
